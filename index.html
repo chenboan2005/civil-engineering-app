@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工地進度甘特圖與里程碑視覺化 App</title>
+<style>
+:root{color-scheme:light;--bg:#f4f6f9;--card:#fff;--text:#1f2937;--muted:#5b6472;--line:#d8dee7;--track:#eef2f7;--primary:#1d4ed8;--active:#2563eb;--delayed:#dc2626;--done:#15803d;--pending:#64748b;--late-bg:#fef2f2;--mile:#b45309}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#111827;--card:#1f2937;--text:#f3f4f6;--muted:#b6beca;--line:#3b4657;--track:#2b3544;--late-bg:#3b2229;--mile:#fbbf24}}
+*{box-sizing:border-box;font-family:"Microsoft JhengHei",system-ui,sans-serif}
+body{margin:0;background:var(--bg);color:var(--text);padding:20px}
+main{max-width:1160px;margin:auto}
+h1{font-size:24px;margin:0 0 16px}
+h2{font-size:17px;margin:0 0 12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end}
+label{font-size:13px;color:var(--muted);display:grid;gap:4px}
+input,select,button{font-size:14px;padding:8px 10px;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--text);min-width:0}
+button{cursor:pointer}
+.primary,.filters .on{background:var(--primary);border-color:var(--primary);color:#fff}
+.filters,.actions{display:flex;flex-wrap:wrap;gap:6px}
+.row{display:grid;grid-template-columns:240px 1fr 130px;gap:12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.row.delayed{background:var(--late-bg)}
+.meta{font-size:12px;color:var(--muted);margin-top:2px}
+.actions{justify-content:flex-end}
+.actions button{font-size:12px;padding:5px 9px}
+.track{position:relative;height:28px;background:var(--track);border-radius:5px}
+.axis{background:none;font-size:11px;color:var(--muted)}
+.axis span{position:absolute;bottom:2px;border-left:1px solid var(--line);padding-left:3px;white-space:nowrap}
+.bar{position:absolute;top:5px;height:18px;min-width:4px;border-radius:4px}
+.today,.mile{position:absolute;top:-8px;bottom:-9px}
+.today{border-left:2px dashed var(--delayed)}
+.mile{border-left:1px solid var(--mile)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
+.bar.active,.dot.active{background:var(--active)}
+.bar.delayed,.dot.delayed{background:var(--delayed)}
+.bar.done,.dot.done{background:var(--done)}
+.bar.pending,.dot.pending{background:var(--pending)}
+.legend{font-size:13px;color:var(--muted);margin-top:12px;line-height:1.8}
+.legend b{color:var(--mile)}
+@media (max-width:720px){body{padding:10px}.row{grid-template-columns:1fr;gap:6px}.actions{justify-content:flex-start}.axis>div:first-child,.axis>div:last-child{display:none}.axis span:nth-child(even){display:none}}
+</style>
+</head>
+<body>
+<main>
+<h1>工地進度甘特圖與里程碑視覺化 App</h1>
+
+<section class="card">
+  <h2 id="formTitle">新增工程項目</h2>
+  <form id="form">
+    <label>工程項目名稱<input name="title" placeholder="例：地下室結構" required></label>
+    <label>開始日期<input type="date" name="start" required></label>
+    <label>工期（日曆天）<input type="number" name="days" min="1" max="3650" step="1" value="14" required></label>
+    <label>負責廠商<input name="vendor" placeholder="例：建國營造" required></label>
+    <label>進度回報<select name="status">
+      <option value="auto">依日期自動判定</option>
+      <option value="delayed">已延遲</option>
+      <option value="done">已完成</option>
+    </select></label>
+    <div class="actions">
+      <button class="primary" id="saveBtn">新增項目</button>
+      <button type="button" id="cancelBtn" hidden>取消編輯</button>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <div class="filters" id="filters"></div>
+  <div id="chart"></div>
+  <div class="legend" id="legend"></div>
+</section>
+</main>
+
+<script>
+const KEY = "nkust_site_gantt_v1", DAY = 86400000;
+const LABEL = {all:"全部", pending:"未開始", active:"進行中", delayed:"已延遲", done:"已完成"};
+const milestones = [
+  {label:"上樑典禮", date:"2027-02-04"},
+  {label:"竣工驗收", date:"2027-02-25"}
+];
+const samples = [
+  {id:1,name:"整地放樣",start:"2026-11-01",days:10,vendor:"大地測量工程",status:"done"},
+  {id:2,name:"基礎開挖",start:"2026-11-12",days:20,vendor:"鑫泰連續壁",status:"done"},
+  {id:3,name:"地下室結構",start:"2026-12-01",days:28,vendor:"潤麗營造團隊",status:"auto"},
+  {id:4,name:"地上結構",start:"2027-01-05",days:30,vendor:"潤麗營造團隊",status:"auto"},
+  {id:5,name:"屋頂防水",start:"2027-02-05",days:15,vendor:"穩固防水工程",status:"auto"}
+];
+
+const $ = id => document.getElementById(id);
+const form = $("form");
+const toMs = s => Date.parse(s + "T00:00:00Z");
+const iso = ms => new Date(ms).toISOString().slice(0,10);
+const md = ms => iso(ms).slice(5).replace("-","/");
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const todayMs = () => { const d = new Date(); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()); };
+
+let tasks = samples, filter = "all", editId = null, confirmId = null;
+try {
+  const saved = JSON.parse(localStorage.getItem(KEY));
+  if (Array.isArray(saved)) tasks = saved;
+} catch (e) {}
+
+function save(){ try { localStorage.setItem(KEY, JSON.stringify(tasks)); } catch (e) {} }
+
+function stateOf(t){
+  if (t.status === "done" || t.status === "delayed") return t.status;
+  const now = todayMs(), start = toMs(t.start);
+  if (now >= start + t.days * DAY) return "delayed";
+  return now < start ? "pending" : "active";
+}
+
+function render(){
+  const now = todayMs();
+  const points = [now, now + DAY, ...milestones.flatMap(m => [toMs(m.date), toMs(m.date) + DAY]),
+    ...tasks.flatMap(t => [toMs(t.start), toMs(t.start) + t.days * DAY])];
+  const min = Math.min(...points), span = Math.max(...points) - min;
+  const pct = ms => (ms - min) / span * 100;
+
+  $("filters").innerHTML = Object.keys(LABEL).map(k => {
+    const n = k === "all" ? tasks.length : tasks.filter(t => stateOf(t) === k).length;
+    return `<button data-filter="${k}" class="${k === filter ? "on" : ""}">${k === "all" ? "" : `<i class="dot ${k}"></i>`}${LABEL[k]} ${n}</button>`;
+  }).join("");
+
+  const ticks = Array.from({length:6}, (_, i) => {
+    const ms = min + Math.floor(span / DAY * i / 6) * DAY;
+    return `<span style="left:${pct(ms)}%">${md(ms)}</span>`;
+  }).join("");
+  const marks = `<i class="today" style="left:${pct(now)}%" title="今日"></i>` +
+    milestones.map(m => `<i class="mile" style="left:${pct(toMs(m.date))}%" title="${m.label} ${m.date}"></i>`).join("");
+
+  const rows = tasks.filter(t => filter === "all" || stateOf(t) === filter)
+    .sort((a,b) => toMs(a.start) - toMs(b.start))
+    .map(t => {
+      const s = stateOf(t), start = toMs(t.start), end = start + (t.days - 1) * DAY;
+      return `<div class="row ${s}">
+        <div><i class="dot ${s}"></i><strong>${esc(t.name)}</strong>（${LABEL[s]}）
+          <div class="meta">${esc(t.vendor)}<br>${t.start} 至 ${iso(end)}，共 ${Number(t.days)} 天</div></div>
+        <div class="track"><div class="bar ${s}" style="left:${pct(start)}%;width:${t.days * DAY / span * 100}%"></div>${marks}</div>
+        <div class="actions"><button data-edit="${Number(t.id)}">編輯</button>
+          <button data-del="${Number(t.id)}">${confirmId === t.id ? "確定刪除？" : "刪除"}</button></div>
+      </div>`;
+    }).join("");
+
+  $("chart").innerHTML = `<div class="row axis"><div></div><div class="track axis">${ticks}</div><div></div></div>` +
+    (rows || `<p class="meta">沒有「${LABEL[filter]}」的項目。請改選其他篩選或新增項目。</p>`);
+  $("legend").innerHTML = `紅色虛線：今日 ${iso(now)}<br>` +
+    milestones.map(m => `<b>◆ ${m.label}</b> ${m.date}（土黃色直線）`).join("<br>");
+}
+
+function resetForm(){
+  editId = null;
+  form.reset();
+  $("formTitle").textContent = "新增工程項目";
+  $("saveBtn").textContent = "新增項目";
+  $("cancelBtn").hidden = true;
+}
+
+form.addEventListener("submit", e => {
+  e.preventDefault();
+  const d = Object.fromEntries(new FormData(form));
+  const item = {id: editId ?? Date.now(), name: d.title.trim(), start: d.start,
+    days: Number(d.days), vendor: d.vendor.trim(), status: d.status};
+  if (!item.name || !item.vendor) return;
+  tasks = editId === null ? [...tasks, item] : tasks.map(t => t.id === editId ? item : t);
+  save(); resetForm(); render();
+});
+$("cancelBtn").addEventListener("click", resetForm);
+
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-filter],[data-edit],[data-del]");
+  if (!b) { if (confirmId !== null) { confirmId = null; render(); } return; }
+  const {filter: f, edit, del} = b.dataset;
+  if (f) filter = f;
+  if (edit) {
+    const t = tasks.find(x => x.id === Number(edit));
+    editId = t.id;
+    const el = form.elements;
+    el.title.value = t.name; el.start.value = t.start; el.days.value = t.days; el.vendor.value = t.vendor;
+    el.status.value = ["done","delayed"].includes(t.status) ? t.status : "auto";
+    $("formTitle").textContent = "編輯工程項目";
+    $("saveBtn").textContent = "更新項目";
+    $("cancelBtn").hidden = false;
+    form.scrollIntoView();
+  }
+  if (del && confirmId === Number(del)) {
+    tasks = tasks.filter(t => t.id !== confirmId);
+    if (editId === confirmId) resetForm();
+    save();
+  }
+  confirmId = del && confirmId !== Number(del) ? Number(del) : null;
+  render();
+});
+
+render();
+</script>
+</body>
+</html>
